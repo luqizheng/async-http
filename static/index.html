@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>async-http · 转发记录</title>
+<style>
+  :root {
+    --bg: #f4f6f8; --card: #fff; --line: #e4e7ec; --text: #1d2433; --muted: #667085;
+    --accent: #2f6fed; --accent-soft: #eaf1ff;
+    --ok: #12805c; --ok-soft: #e6f5ef; --bad: #b42318; --bad-soft: #fdecea;
+    --warn: #b54708; --warn-soft: #fff3e0; --pend: #6941c6; --pend-soft: #f0eafe;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; color: var(--text); background: var(--bg); }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 24px; background: var(--card); border-bottom: 1px solid var(--line); }
+  h1 { margin: 0; font-size: 17px; }
+  h1 small { color: var(--muted); font-weight: 400; margin-left: 8px; }
+  label.check { display: flex; align-items: center; gap: 6px; color: var(--muted); cursor: pointer; user-select: none; }
+
+  .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 24px; }
+  .filters input, .filters select, .filters button { height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); font: inherit; color: inherit; }
+  .filters input { width: 150px; }
+  .filters input#q { width: 260px; }
+  .filters button { cursor: pointer; }
+  .filters button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .filters .sep { color: var(--muted); }
+
+  .wrap { padding: 0 24px 24px; }
+  table.list { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .list th, .list td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  .list th { background: #fafbfc; color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap; }
+  .list tbody tr { cursor: pointer; }
+  .list tbody tr:hover { background: var(--accent-soft); }
+  .list tbody tr:last-child td { border-bottom: 0; }
+  .nowrap { white-space: nowrap; }
+  .muted { color: var(--muted); }
+  .method, .path, .code { font-family: ui-monospace, Consolas, "SF Mono", monospace; font-size: 12.5px; }
+  .path { word-break: break-all; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .badge.done { background: var(--ok-soft); color: var(--ok); }
+  .badge.failed { background: var(--bad-soft); color: var(--bad); }
+  .badge.pending { background: var(--pend-soft); color: var(--pend); }
+  .code.ok { color: var(--ok); } .code.warn { color: var(--warn); } .code.bad { color: var(--bad); } .code.info { color: var(--pend); }
+
+  .pager { display: flex; align-items: center; gap: 12px; padding: 10px 2px; color: var(--muted); }
+  .pager button { height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); font: inherit; cursor: pointer; }
+  .pager button:disabled { opacity: .45; cursor: default; }
+  .pager .grow { flex: 1; }
+
+  #backdrop { position: fixed; inset: 0; background: rgba(16, 24, 40, .25); opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 9; }
+  #drawer { position: fixed; top: 0; right: 0; width: min(820px, 100vw); height: 100vh; background: var(--card); border-left: 1px solid var(--line); box-shadow: -8px 0 24px rgba(16, 24, 40, .12); transform: translateX(100%); transition: transform .2s; overflow: auto; z-index: 10; }
+  body.open #backdrop { opacity: 1; pointer-events: auto; }
+  body.open #drawer { transform: none; }
+  .inner { padding: 18px 22px 40px; }
+  .inner h2 { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin: 0 0 12px; font-size: 15px; word-break: break-all; }
+  .inner h3 { margin: 20px 0 6px; font-size: 12px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+  .inner pre { margin: 0; padding: 10px; background: #f6f8fa; border: 1px solid var(--line); border-radius: 6px; max-height: 340px; overflow: auto; white-space: pre-wrap; word-break: break-all; font: 12px/1.55 ui-monospace, Consolas, monospace; }
+  .close { border: 0; background: none; font-size: 26px; line-height: 1; color: var(--muted); cursor: pointer; padding: 0 4px; }
+  .kv { display: grid; grid-template-columns: 120px 1fr; gap: 4px 12px; font-size: 13px; }
+  .kv > div:nth-child(odd) { color: var(--muted); }
+  .kv > div { word-break: break-all; }
+  table.headers { width: 100%; border-collapse: collapse; font: 12.5px/1.5 ui-monospace, Consolas, monospace; }
+  .headers td { padding: 3px 6px; border-bottom: 1px solid var(--line); vertical-align: top; word-break: break-all; }
+  .headers td:first-child { width: 220px; color: var(--muted); white-space: nowrap; }
+  .link { color: var(--accent); text-decoration: none; margin-right: 12px; }
+  .link:hover { text-decoration: underline; }
+  .thumb { max-width: 100%; max-height: 360px; border: 1px solid var(--line); border-radius: 6px; display: block; margin-top: 6px; }
+  .empty { padding: 40px; text-align: center; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>转发记录<small>async-http</small></h1>
+  <label class="check"><input type="checkbox" id="autoRefresh"> 每 5 秒自动刷新</label>
+</header>
+
+<section class="filters">
+  <select id="state">
+    <option value="">全部状态</option>
+    <option value="done">完成</option>
+    <option value="failed">失败</option>
+    <option value="pending">进行中</option>
+  </select>
+  <input id="status" placeholder="状态码，如 200" inputmode="numeric">
+  <input id="q" placeholder="路径 / taskId / 上游" autocomplete="off">
+  <span class="sep">日期</span>
+  <input id="from" type="date">
+  <span class="sep">至</span>
+  <input id="to" type="date">
+  <select id="size">
+    <option value="20">20 条</option>
+    <option value="50" selected>50 条</option>
+    <option value="100">100 条</option>
+  </select>
+  <button class="primary" id="apply">查询</button>
+  <button id="reset">重置</button>
+  <span class="muted" id="error"></span>
+</section>
+
+<div class="wrap">
+  <table class="list">
+    <thead>
+      <tr>
+        <th>时间</th><th>方法</th><th>路径</th><th>上游</th><th>状态</th><th>状态码</th>
+        <th>响应大小</th><th>耗时</th><th>即时完成</th>
+      </tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <div class="pager">
+    <span id="total"></span>
+    <span class="grow"></span>
+    <button id="prev">上一页</button>
+    <span id="pageInfo"></span>
+    <button id="next">下一页</button>
+  </div>
+</div>
+
+<div id="backdrop"></div>
+<aside id="drawer"><div class="inner" id="detail"></div></aside>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const STATE_NAMES = { pending: '进行中', done: '完成', failed: '失败' };
+  const query = { page: 1, size: 50 };
+
+  function h(tag, attrs = {}, ...children) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'class') el.className = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else el.setAttribute(k, v);
+    }
+    for (const c of children.flat(Infinity)) {
+      if (c === null || c === undefined) continue;
+      el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    }
+    return el;
+  }
+
+  const fmtTime = (iso) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    return isNaN(d) ? iso : d.toLocaleString('zh-CN', { hour12: false });
+  };
+  const fmtSize = (n) => {
+    if (n === null || n === undefined) return '';
+    if (n < 1024) return `${n} B`;
+    if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / 1048576).toFixed(2)} MB`;
+  };
+  const fmtDuration = (ms) => {
+    if (ms === null || ms === undefined) return '';
+    return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(2)} s`;
+  };
+
+  // ---- list ---------------------------------------------------------------
+  function currentParams() {
+    const p = new URLSearchParams({ page: query.page, size: query.size });
+    const add = (id, key) => { const v = $(id).value.trim(); if (v) p.set(key, v); };
+    add('state', 'state'); add('status', 'status'); add('q', 'q'); add('from', 'from'); add('to', 'to');
+    return p;
+  }
+
+  async function load() {
+    let data;
+    try {
+      const res = await fetch('/api/records?' + currentParams());
+      data = await res.json();
+      if (!res.ok) throw new Error(data.error || res.statusText);
+    } catch (e) {
+      $('error').textContent = '加载失败：' + e.message;
+      return;
+    }
+    $('error').textContent = '';
+    query.page = data.page;
+    const pages = Math.max(1, Math.ceil(data.total / data.size));
+    $('total').textContent = `共 ${data.total} 条记录`;
+    $('pageInfo').textContent = `${data.page} / ${pages} 页`;
+    $('prev').disabled = data.page <= 1;
+    $('next').disabled = data.page >= pages;
+
+    const rows = data.items.map((t) => {
+      const code = t.statusCode;
+      const tone = code === null ? '' : code >= 500 ? 'bad' : code >= 400 ? 'warn' : code >= 300 ? 'info' : 'ok';
+      return h('tr', { onclick: () => openDetail(t.taskId) },
+        h('td', { class: 'nowrap' }, fmtTime(t.createdAt)),
+        h('td', {}, h('span', { class: 'method' }, t.method)),
+        h('td', {}, h('span', { class: 'path' }, t.path)),
+        h('td', { class: 'nowrap' }, t.upstreamHost),
+        h('td', {}, h('span', { class: `badge ${t.state}` }, STATE_NAMES[t.state] || t.state)),
+        h('td', {}, code === null ? h('span', { class: 'muted' }, '—') : h('span', { class: `code ${tone}` }, code)),
+        h('td', { class: 'nowrap' }, t.responseSize === null ? '' : fmtSize(t.responseSize) + (t.isFile ? ' · 文件' : '')),
+        h('td', { class: 'nowrap' }, fmtDuration(t.durationMs)),
+        h('td', {}, t.directReturn ? '是' : h('span', { class: 'muted' }, '否')),
+      );
+    });
+    $('rows').replaceChildren(...(rows.length ? rows : [h('tr', {}, h('td', { colspan: 9, class: 'empty' }, '没有符合条件的记录'))]));
+  }
+
+  // ---- detail -------------------------------------------------------------
+  const kv = (pairs) => h('div', { class: 'kv' },
+    ...pairs.filter(([, v]) => v !== null && v !== undefined && v !== '')
+      .flatMap(([k, v]) => [h('div', {}, k), h('div', {}, v)]));
+
+  const headerTable = (pairs) => pairs.length
+    ? h('table', { class: 'headers' }, ...pairs.map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, v))))
+    : h('p', { class: 'muted' }, '（无）');
+
+  function bodyBlock(p, url) {
+    if (!p) return h('p', { class: 'muted' }, '（无）');
+    const links = h('p', {},
+      h('a', { class: 'link', href: url + '&download=1' }, '下载'),
+      p.binary ? '' : h('a', { class: 'link', href: url, target: '_blank' }, '新窗口打开'));
+    if (p.binary) return h('div', {}, h('p', {}, `二进制内容，${fmtSize(p.size)}`), links);
+    return h('div', {},
+      h('pre', {}, p.text + (p.truncated ? '\n…' : '')),
+      p.truncated ? h('p', { class: 'muted' }, `预览已截断，完整内容共 ${fmtSize(p.size)}。`) : '',
+      links);
+  }
+
+  async function openDetail(id) {
+    const detail = $('detail');
+    detail.replaceChildren(h('p', { class: 'muted' }, '加载中…'));
+    document.body.classList.add('open');
+    let t;
+    try {
+      const res = await fetch('/api/records/' + encodeURIComponent(id));
+      t = await res.json();
+      if (!res.ok) throw new Error(t.error || res.statusText);
+    } catch (e) {
+      detail.replaceChildren(h('p', { class: 'muted' }, '加载失败：' + e.message));
+      return;
+    }
+
+    const copy = h('a', { class: 'link', href: '#', onclick: (e) => { e.preventDefault(); navigator.clipboard && navigator.clipboard.writeText(t.taskId); } }, '复制');
+    const isImage = t.isFile && (t.contentType || '').startsWith('image/');
+    const fileBlock = t.isFile
+      ? h('div', {},
+          kv([['文件名', t.fileName || '（未提供）'], ['大小', fmtSize(t.responseSize)]]),
+          h('p', {}, h('a', { class: 'link', href: t.bodyUrl + '&download=1' }, '下载')),
+          isImage ? h('img', { class: 'thumb', src: t.bodyUrl, alt: t.fileName || '' }) : '')
+      : bodyBlock(t.responseBody, t.bodyUrl);
+
+    detail.replaceChildren(
+      h('h2', {},
+        h('span', {}, h('span', { class: 'method' }, t.method + ' '), t.path),
+        h('button', { class: 'close', onclick: closeDetail, title: '关闭' }, '×')),
+      kv([
+        ['taskId', t.taskId],
+        ['状态', (STATE_NAMES[t.state] || t.state) + (t.statusCode !== null ? ` · HTTP ${t.statusCode}` : '')],
+        ['上游', t.upstreamHost],
+        ['完整地址', t.upstreamUrl],
+        ['Content-Type', t.contentType],
+        ['大小', t.responseSize === null ? '' : fmtSize(t.responseSize)],
+        ['耗时', fmtDuration(t.durationMs)],
+        ['即时完成', t.state === 'pending' ? '' : t.directReturn ? '是（等待窗口内已完成）' : '否'],
+        ['创建时间', fmtTime(t.createdAt)],
+        ['结束时间', fmtTime(t.finishedAt)],
+        ['错误', t.error],
+      ]),
+      copy,
+      h('h3', {}, '请求头'), headerTable(t.requestHeaders),
+      h('h3', {}, '请求体'), t.requestBody ? bodyBlock(t.requestBody, t.requestBodyUrl) : (t.requestBody === null ? h('p', { class: 'muted' }, '（无，或超过 1 MB 未保存）') : ''),
+      h('h3', {}, '响应头'), headerTable(t.responseHeaders),
+      h('h3', {}, '响应体'), fileBlock,
+    );
+    $('drawer').scrollTop = 0;
+  }
+
+  function closeDetail() { document.body.classList.remove('open'); }
+
+  // ---- wiring -------------------------------------------------------------
+  $('apply').onclick = () => { query.page = 1; query.size = Number($('size').value) || 50; load(); };
+  $('reset').onclick = () => {
+    for (const id of ['state', 'status', 'q', 'from', 'to']) $(id).value = '';
+    $('size').value = '50'; query.page = 1; query.size = 50; load();
+  };
+  $('prev').onclick = () => { if (query.page > 1) { query.page--; load(); } };
+  $('next').onclick = () => { query.page++; load(); };
+  for (const id of ['state', 'size']) $(id).addEventListener('change', $('apply').onclick);
+  for (const id of ['status', 'q', 'from', 'to']) $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') $('apply').onclick(); });
+  $('backdrop').onclick = closeDetail;
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDetail(); });
+  $('autoRefresh').onchange = (e) => {
+    clearInterval(window.__refreshTimer);
+    if (e.target.checked) window.__refreshTimer = setInterval(load, 5000);
+  };
+
+  load();
+})();
+</script>
+</body>
+</html>

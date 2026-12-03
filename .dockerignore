@@ -1,0 +1,10 @@
+target
+data
+*.log
+.git
+.zcode
+sdk-java
+tools
+docker
+Dockerfile
+docker-compose.yml

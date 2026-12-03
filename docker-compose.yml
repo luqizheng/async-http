@@ -1,0 +1,20 @@
+services:
+  async-http:
+    build: .
+    image: async-http:latest
+    container_name: async-http
+    ports:
+      - "1831:1831"
+    volumes:
+      - async-data:/data
+    restart: unless-stopped
+    # environment:
+    #   ASYNC_HTTP_DIRECT_WAIT_MS: "5000"
+    #   ASYNC_HTTP_UPSTREAM_TIMEOUT_SECS: "600"
+    #   ASYNC_HTTP_RETENTION_DAYS: "7"
+    #   ASYNC_HTTP_MAX_REQUEST_BODY_MB: "32"
+    #   ASYNC_HTTP_MAX_DB_BODY_MB: "4"
+    #   RUST_LOG: info
+
+volumes:
+  async-data:
