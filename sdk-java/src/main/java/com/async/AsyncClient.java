@@ -1,11 +1,17 @@
 package com.async;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -33,8 +39,8 @@ public final class AsyncClient {
     /** Header that tells the service where to forward the request. */
     public static final String ASYNC_HOST = "ASYNC_HOST";
 
-    private final HttpClient http;
     private final URI baseUri;
+    private final Duration connectTimeout;
     private final Duration submitTimeout;
     private final Duration pollInterval;
     private final Duration awaitTimeout;
@@ -45,10 +51,7 @@ public final class AsyncClient {
             base = base.substring(0, base.length() - 1);
         }
         this.baseUri = URI.create(base);
-        this.http = HttpClient.newBuilder()
-                .connectTimeout(builder.connectTimeout)
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .build();
+        this.connectTimeout = builder.connectTimeout;
         this.submitTimeout = builder.submitTimeout;
         this.pollInterval = builder.pollInterval;
         this.awaitTimeout = builder.awaitTimeout;
@@ -116,16 +119,15 @@ public final class AsyncClient {
      *                         (missing/invalid {@code ASYNC_HOST}, oversized body, …)
      */
     public SubmitResult submit(AsyncRequest request) {
-        HttpRequest.Builder builder = HttpRequest.newBuilder(url(request.path()))
-                .timeout(submitTimeout)
-                .header(ASYNC_HOST, request.asyncHost())
-                .method(request.method(), bodyPublisher(request));
-        request.headers().forEach(builder::header);
-        HttpResponse<String> response = send(builder.build(), HttpResponse.BodyHandlers.ofString());
-        if (response.statusCode() != 200) {
-            throw apiError("submission rejected", response);
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put(ASYNC_HOST, request.asyncHost());
+        headers.putAll(request.headers());
+        RawResponse response = send(request.method(), request.path(), headers, request.body());
+        String body = response.bodyAsString();
+        if (response.statusCode != 200) {
+            throw apiError("submission rejected", response.statusCode, body);
         }
-        return SubmitResult.fromJson(response.statusCode(), response.body());
+        return SubmitResult.fromJson(response.statusCode, body);
     }
 
     /** GET convenience for {@link #submit(AsyncRequest)}. */
@@ -156,16 +158,15 @@ public final class AsyncClient {
      * @throws AsyncException when the task does not exist (status 404)
      */
     public boolean isFinished(String taskId) {
-        HttpResponse<String> response = send(
-                HttpRequest.newBuilder(url("/getStatus/" + taskId)).timeout(submitTimeout).GET().build(),
-                HttpResponse.BodyHandlers.ofString());
-        if (response.statusCode() == 404) {
+        RawResponse response = send("GET", "/getStatus/" + taskId, Collections.<String, String>emptyMap(), null);
+        String body = response.bodyAsString();
+        if (response.statusCode == 404) {
             throw new AsyncException("task not found: " + taskId, 404);
         }
-        if (response.statusCode() != 200) {
-            throw apiError("status check failed", response);
+        if (response.statusCode != 200) {
+            throw apiError("status check failed", response.statusCode, body);
         }
-        return Boolean.parseBoolean(response.body().trim());
+        return Boolean.parseBoolean(body.trim());
     }
 
     /**
@@ -175,16 +176,14 @@ public final class AsyncClient {
      * @throws AsyncException when the task does not exist (status 404)
      */
     public Optional<AsyncResponse> getResult(String taskId) {
-        HttpResponse<byte[]> response = send(
-                HttpRequest.newBuilder(url("/getResult/" + taskId)).timeout(submitTimeout).GET().build(),
-                HttpResponse.BodyHandlers.ofByteArray());
-        if (response.statusCode() == 202) {
+        RawResponse response = send("GET", "/getResult/" + taskId, Collections.<String, String>emptyMap(), null);
+        if (response.statusCode == 202) {
             return Optional.empty();
         }
-        if (response.statusCode() == 404) {
+        if (response.statusCode == 404) {
             throw new AsyncException("task not found: " + taskId, 404);
         }
-        return Optional.of(new AsyncResponse(response.statusCode(), response.headers().map(), response.body()));
+        return Optional.of(new AsyncResponse(response.statusCode, response.headers, response.body));
     }
 
     /**
@@ -233,42 +232,103 @@ public final class AsyncClient {
 
     // ------------------------------------------------------------ internals
 
-    private HttpRequest.BodyPublisher bodyPublisher(AsyncRequest request) {
-        byte[] body = request.body();
-        return body.length == 0
-                ? HttpRequest.BodyPublishers.noBody()
-                : HttpRequest.BodyPublishers.ofByteArray(body);
-    }
-
     private URI url(String pathAndQuery) {
         return baseUri.resolve(pathAndQuery);
     }
 
-    private <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> handler) {
+    private RawResponse send(String method, String pathAndQuery, Map<String, String> headers, byte[] body) {
+        HttpURLConnection conn = null;
         try {
-            return http.send(request, handler);
+            conn = (HttpURLConnection) url(pathAndQuery).toURL().openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(toMillisInt(connectTimeout));
+            conn.setReadTimeout(toMillisInt(submitTimeout));
+            conn.setRequestMethod(method);
+            for (Map.Entry<String, String> entry : headers.entrySet()) {
+                conn.setRequestProperty(entry.getKey(), entry.getValue());
+            }
+            if (body != null && body.length > 0) {
+                conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(body.length);
+                try (OutputStream out = conn.getOutputStream()) {
+                    out.write(body);
+                }
+            }
+            int statusCode = conn.getResponseCode();
+            InputStream stream = statusCode >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            byte[] responseBody = readAllBytes(stream);
+            Map<String, List<String>> responseHeaders = copyHeaders(conn.getHeaderFields());
+            return new RawResponse(statusCode, responseHeaders, responseBody);
         } catch (IOException e) {
             throw new AsyncException("cannot reach " + baseUri + ": " + e, e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new AsyncException("interrupted while calling " + baseUri, e);
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
         }
     }
 
-    private AsyncException apiError(String what, HttpResponse<String> response) {
-        String body = response.body() == null ? "" : response.body().trim();
-        String suffix = " (HTTP " + response.statusCode() + ")";
+    private static int toMillisInt(Duration duration) {
+        long ms = duration.toMillis();
+        return ms > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) Math.max(0L, ms);
+    }
+
+    private static byte[] readAllBytes(InputStream in) throws IOException {
+        if (in == null) {
+            return new byte[0];
+        }
+        try (InputStream stream = in; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = stream.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        }
+    }
+
+    private static Map<String, List<String>> copyHeaders(Map<String, List<String>> raw) {
+        Map<String, List<String>> copy = new LinkedHashMap<>();
+        if (raw != null) {
+            for (Map.Entry<String, List<String>> entry : raw.entrySet()) {
+                if (entry.getKey() != null && entry.getValue() != null) {
+                    copy.put(entry.getKey(), Collections.unmodifiableList(new ArrayList<>(entry.getValue())));
+                }
+            }
+        }
+        return copy;
+    }
+
+    private AsyncException apiError(String what, int statusCode, String rawBody) {
+        String body = rawBody == null ? "" : rawBody.trim();
+        String suffix = " (HTTP " + statusCode + ")";
         try {
             Object error = SimpleJson.parseObject(body).get("error");
             if (error instanceof String && !((String) error).isEmpty()) {
-                return new AsyncException(what + ": " + error + suffix, response.statusCode());
+                return new AsyncException(what + ": " + error + suffix, statusCode);
             }
         } catch (RuntimeException ignored) {
             // not the service's error shape; fall through to the raw body
         }
         if (body.isEmpty()) {
-            return new AsyncException(what + suffix, response.statusCode());
+            return new AsyncException(what + suffix, statusCode);
         }
-        return new AsyncException(what + ": " + body + suffix, response.statusCode());
+        return new AsyncException(what + ": " + body + suffix, statusCode);
+    }
+
+    private static final class RawResponse {
+        final int statusCode;
+        final Map<String, List<String>> headers;
+        final byte[] body;
+
+        RawResponse(int statusCode, Map<String, List<String>> headers, byte[] body) {
+            this.statusCode = statusCode;
+            this.headers = headers;
+            this.body = body;
+        }
+
+        String bodyAsString() {
+            return new String(body, StandardCharsets.UTF_8);
+        }
     }
 }

@@ -89,7 +89,7 @@ GET /getResult/{taskId}
 
 ## Java SDK
 
-`sdk-java/` 是零第三方依赖的客户端（只用 JDK 自带的 `java.net.http`，Java 11+），Maven 打包或直接把 `src/main/java` 拷进项目均可。
+`sdk-java/` 是零第三方依赖的客户端（只用 JDK 自带的 `java.net.HttpURLConnection`，Java 8+），Maven 打包或直接把 `src/main/java` 拷进项目均可。
 
 ```java
 import com.async.*;
@@ -159,6 +159,34 @@ docker compose logs -f             # 看日志
 docker compose down                # 停止（卷保留）
 ```
 
+`docker-compose.yml` 完整示例（含全量环境变量与默认值）：
+
+```yaml
+services:
+  async-http:
+    build: .
+    image: async-http:latest
+    container_name: async-http
+    ports:
+      - "1831:1831"
+    volumes:
+      - async-data:/data
+    restart: unless-stopped
+    environment:
+      ASYNC_HTTP_BIND: "0.0.0.0"             # 监听地址
+      ASYNC_HTTP_PORT: "1831"                # 监听端口
+      ASYNC_HTTP_DATA_DIR: "/data"           # 数据目录（async.db + files/）
+      ASYNC_HTTP_DIRECT_WAIT_MS: "5000"      # 提交时等待上游直接响应的时间（毫秒）
+      ASYNC_HTTP_UPSTREAM_TIMEOUT_SECS: "600" # 单个上游请求的总超时（秒）
+      ASYNC_HTTP_RETENTION_DAYS: "7"         # 记录保留天数
+      ASYNC_HTTP_MAX_REQUEST_BODY_MB: "32"   # 客户端请求体上限（MB，超出返回 413）
+      ASYNC_HTTP_MAX_DB_BODY_MB: "4"         # 文本类响应入库上限（MB，超过则落盘）
+      RUST_LOG: "info"                       # 日志级别（error/warn/info/debug/trace）
+
+volumes:
+  async-data:
+```
+
 不用 compose 时：
 
 ```bash
@@ -191,7 +219,7 @@ curl -H "ASYNC_HOST: 127.0.0.1:9999" http://127.0.0.1:1831/notfound   # → done
 单元测试：`cargo test`。Java SDK 冒烟：先起服务与假上游，然后
 
 ```bash
-javac -encoding UTF-8 --release 11 -d target/sdk-classes sdk-java/src/main/java/com/async/*.java
+javac -encoding UTF-8 --release 8 -d target/sdk-classes sdk-java/src/main/java/com/async/*.java
 javac -encoding UTF-8 -cp target/sdk-classes -d target/sdk-smoke tools/SdkSmoke.java
 java -cp "target/sdk-classes;target/sdk-smoke" SdkSmoke
 ```
